@@ -1356,10 +1356,6 @@ class SeenArucoDriver(Node):
         self.rear_marker_lock_world_y = None
         self.rear_marker_lock_id = None
 
-        self.rear_align_goal_x = None
-        self.rear_align_goal_y = None
-        self.rear_align_goal_set = False
-
         self.rear_align_stage = "CHECK_CENTER"
 
         self.rear_side_turn_dir = 1.0
@@ -1372,45 +1368,7 @@ class SeenArucoDriver(Node):
         self.get_logger().info(
             f"Starting rear marker side-step alignment. "
             f"center_tol={self.rear_center_tol:.3f} m, "
-            f"target_offset={self.rear_align_goal_dist:.2f} m"
-        )
-
-    def set_rear_alignment_goal_from_marker(self, marker):
-        marker_x = marker["world_x"]
-        marker_y = marker["world_y"]
-
-        marker_yaw_world = self.angle_wrap(self.yaw + marker["yaw"])
-
-        # Goal point normal to the marker face.
-        # If this picks the wrong side of the marker, remove "+ math.pi".
-        normal_a = marker_yaw_world
-        normal_b = self.angle_wrap(marker_yaw_world)
-
-        goal_a_x = marker_x + self.rear_align_goal_dist * math.cos(normal_a)
-        goal_a_y = marker_y + self.rear_align_goal_dist * math.sin(normal_a)
-
-        goal_b_x = marker_x + self.rear_align_goal_dist * math.cos(normal_b)
-        goal_b_y = marker_y + self.rear_align_goal_dist * math.sin(normal_b)
-
-        dist_a = math.sqrt((goal_a_x - self.x_pos) ** 2 + (goal_a_y - self.y_pos) ** 2)
-        dist_b = math.sqrt((goal_b_x - self.x_pos) ** 2 + (goal_b_y - self.y_pos) ** 2)
-
-        if dist_a <= dist_b:
-            normal_yaw = normal_a
-            self.rear_align_goal_x = goal_a_x
-            self.rear_align_goal_y = goal_a_y
-        else:
-            normal_yaw = normal_b
-            self.rear_align_goal_x = goal_b_x
-            self.rear_align_goal_y = goal_b_y
-        self.rear_align_goal_set = True
-
-        self.get_logger().info(
-            f"Rear alignment goal set: "
-            f"goal=({self.rear_align_goal_x:.2f}, {self.rear_align_goal_y:.2f}), "
-            f"marker=({marker_x:.2f}, {marker_y:.2f}), "
-            f"marker_yaw_world={math.degrees(marker_yaw_world):.1f}, "
-            f"normal_yaw={math.degrees(normal_yaw):.1f}"
+            f"stopping after side-step centering"
         )
 
     def rear_marker_alignment_step(self):
@@ -1434,14 +1392,15 @@ class SeenArucoDriver(Node):
 
             if abs(raw_y) <= self.rear_center_tol:
                 self.stop_robot()
-
-                if not self.rear_align_goal_set:
-                    self.set_rear_alignment_goal_from_marker(marker)
-
-                self.rear_align_stage = "APPROACH_MARKER"
-                self.get_logger().info("Rear marker centered. Starting final approach.")
                 self.rear_align_markers = []
-                return False
+
+                self.get_logger().info(
+                    f"Rear marker centered. Correction complete. "
+                    f"raw_y={raw_y:.3f}/{self.rear_center_tol:.3f}. "
+                    f"Stopping at selected approach pose."
+                )
+
+                return True
 
             self.begin_rear_side_step_from_marker(marker)
             self.rear_align_markers = []
@@ -1502,72 +1461,6 @@ class SeenArucoDriver(Node):
 
             self.rear_align_markers = []
             return False
-
-        # --------------------------------------------------
-        # Stage 5: Existing final approach behavior
-        # --------------------------------------------------
-        if self.rear_align_stage == "APPROACH_MARKER":
-            if not self.rear_align_goal_set:
-                self.set_rear_alignment_goal_from_marker(marker)
-
-            dx = self.rear_align_goal_x - self.x_pos
-            dy = self.rear_align_goal_y - self.y_pos
-            goal_dist = math.sqrt(dx ** 2 + dy ** 2)
-
-            marker_yaw_world = self.angle_wrap(self.yaw + marker["yaw"])
-            desired_final_yaw = marker_yaw_world
-            final_yaw_error = self.angle_wrap(desired_final_yaw - self.yaw)
-
-            if goal_dist > self.rear_align_goal_tol:
-                heading_to_goal = math.atan2(dy, dx)
-
-                # Robot is backing toward the marker-side goal.
-                desired_drive_yaw = self.angle_wrap(heading_to_goal + math.pi)
-                yaw_error = self.angle_wrap(desired_drive_yaw - self.yaw)
-
-                twist = Twist()
-                twist.linear.x = self.rear_align_speed
-                twist.angular.z = np.clip(
-                    self.angular_kp * yaw_error,
-                    -self.rear_align_max_w,
-                    self.rear_align_max_w
-                )
-
-                self.cmd_pub.publish(twist)
-
-                self.get_logger().info(
-                    f"Rear final approach: "
-                    f"goal_dist={goal_dist:.2f}/{self.rear_align_goal_tol:.2f}, "
-                    f"yaw_error={math.degrees(yaw_error):.1f}, "
-                    f"marker_dist={marker['dist']:.2f}"
-                )
-
-                self.rear_align_markers = []
-                return False
-
-            if abs(final_yaw_error) > self.rear_align_final_yaw_tol:
-                twist = Twist()
-                twist.linear.x = 0.0
-                twist.angular.z = np.clip(
-                    self.angular_kp * final_yaw_error,
-                    -self.rear_align_max_w,
-                    self.rear_align_max_w
-                )
-
-                self.cmd_pub.publish(twist)
-
-                self.get_logger().info(
-                    f"Rear final yaw align: "
-                    f"yaw_error={math.degrees(final_yaw_error):.1f}/"
-                    f"{math.degrees(self.rear_align_final_yaw_tol):.1f} deg"
-                )
-
-                self.rear_align_markers = []
-                return False
-
-            self.stop_robot()
-            self.rear_align_markers = []
-            return True
 
         self.get_logger().warn(f"Unknown rear alignment stage: {self.rear_align_stage}")
         self.stop_robot()
